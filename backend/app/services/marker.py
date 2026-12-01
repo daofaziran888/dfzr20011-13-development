@@ -12,7 +12,7 @@ class MarkerService(BaseModuleService):
     ENTITY = "界桩"
     OPERATION_TERM = "登记界桩"
     ACTION_HOLD = None
-    LIST_FIELDS = ["界桩编号", "经纬度", "设置日期", "维护状态", "登记编号", "负责人", "生效版本", "备注说明"]
+    LIST_FIELDS = ["界桩编号", "桩号", "经纬度", "设置位置", "设置日期", "维护状态", "登记编号", "负责人", "生效版本", "备注说明"]
     REQUIRED_FIELDS = ["界桩编号", "经纬度", "设置日期"]
     STATUS_ORDER = ["草稿", "待确认", "已确认", "已撤回"]
     ACTION_RULES = {"登记界桩": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"}

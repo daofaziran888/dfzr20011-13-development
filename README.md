@@ -67,7 +67,28 @@ npm run dev
 | 预警阈值 | `warning` | 阈值配置 | 监测指标、预警上限、预警下限 |
 | 巡护船艇 | `vehicle` | 船艇记录 | 船艇编号、船艇类型、巡航里程 |
 | 协调会议 | `meeting` | 会议记录 | 会议主题、参会单位、决议事项 |
-| 界桩标识 | `marker` | 界桩 | 界桩编号、经纬度、设置日期 |
+| 界桩标识 | `marker` | 界桩 | 界桩编号、桩号、经纬度、设置位置 |
+| 批量核对界桩 | `marker_batch` / `marker_check` / `marker_route_change` | 核对批次、核对回执、线路更正 | 桩号清单、拍摄坐标、定位照片、路线版次 |
+
+## 批量核对界桩
+
+堤上桩清理后要在一趟巡护里复查，片区界桩复设记录不再逐条交办：
+
+- `POST /api/marker-review/batches` 成组交办，一次带上多处点位的现拍实测；
+  回执仍是一桩一条（`marker_check`），逐条对应桩号。
+- `POST /api/marker-review/batches/{id}/checks` 按桩号交回执。已确认的桩再次到达时
+  返回原条目，拍摄坐标和当时路线版次不会被覆盖；缺定位照片的桩留「待补测」，
+  不进巡护凭据（`GET /api/marker-review/routes/{id}/receipts`）。
+- `POST /api/marker-review/route-changes` 登记路线负责人的线路更正。迟到的更正
+  只改未确认的桩（12 由西堤换到闸北），已确认回执保留原位置、原坐标与原版次。
+- `GET /api/marker-review/routes/{id}/calibration` 凭途经点核对回执办片区校核：
+  返回仍缺现场核对的桩、无效坐标和最近一次派发依据。
+- `POST /api/marker-review/routes/{id}/redispatch` 校核通过后派发下一班，
+  任务单的「依据回执」记录本次用了哪些回执。
+- 离线回传 `POST /api/offline/sync` 的 `items` 与 `batch` 一一对应，两台设备
+  交错回传时客户端按索引认领各自的回复；同一回执重发不会重复入库。
+
+前端入口：`/marker-review`（批量核对界桩）。
 
 ## 约定
 

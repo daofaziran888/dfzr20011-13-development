@@ -12,6 +12,17 @@ export interface OfflineEntry {
   createdAt: string
 }
 
+export interface SyncItemResult {
+  ok: boolean
+  index: number
+  module?: string
+  action?: string
+  id?: number
+  stake?: string
+  status?: string
+  message: string
+}
+
 export interface SyncStatus {
   lastSyncTime: string | null
   pendingCount: number
@@ -95,10 +106,11 @@ export async function syncOfflineQueue(): Promise<{
   synced: number
   failed: number
   errors: string[]
+  items: SyncItemResult[]
 }> {
   const queue = getOfflineQueue()
   if (queue.length === 0) {
-    return { synced: 0, failed: 0, errors: [] }
+    return { synced: 0, failed: 0, errors: [], items: [] }
   }
 
   // 构造批量数据
@@ -115,22 +127,35 @@ export async function syncOfflineQueue(): Promise<{
     })
     const result = await response.json()
 
-    if (result.synced > 0) {
-      const syncedIds = queue.slice(0, Math.min(result.synced, queue.length)).map((e) => e.id)
+    // 后端 items 与 batch 一一对应：只移除确认入库的队列项
+    const items: SyncItemResult[] = Array.isArray(result.items)
+      ? result.items
+      : queue.map((_, index) => ({
+          ok: index < (result.synced || 0),
+          index,
+          message: index < (result.synced || 0) ? '已同步' : '未确认入库',
+        }))
+    const syncedIds = items
+      .filter((item) => item.ok)
+      .map((item) => queue[item.index]?.id)
+      .filter((id): id is string => Boolean(id))
+    if (syncedIds.length > 0) {
       removeFromQueue(syncedIds)
     }
 
+    const failed = items.filter((item) => !item.ok).length
     saveSyncStatus({
       lastSyncTime: new Date().toISOString(),
-      totalSynced: getSyncStatus().totalSynced + (result.synced || 0),
-      totalFailed: getSyncStatus().totalFailed + (result.failed || 0),
+      totalSynced: getSyncStatus().totalSynced + syncedIds.length,
+      totalFailed: getSyncStatus().totalFailed + failed,
       lastError: result.errors?.length ? result.errors[0] : null,
     })
 
     return {
-      synced: result.synced || 0,
-      failed: result.failed || 0,
+      synced: syncedIds.length,
+      failed,
       errors: result.errors || [],
+      items,
     }
   } catch (error) {
     const msg = error instanceof Error ? error.message : '同步请求失败'
@@ -138,7 +163,7 @@ export async function syncOfflineQueue(): Promise<{
       lastError: msg,
       totalFailed: getSyncStatus().totalFailed + queue.length,
     })
-    return { synced: 0, failed: queue.length, errors: [msg] }
+    return { synced: 0, failed: queue.length, errors: [msg], items: [] }
   }
 }
 

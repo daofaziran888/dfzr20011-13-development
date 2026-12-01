@@ -6,7 +6,11 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.services.base import BaseModuleService
+from app.services.marker_review import MarkerReviewService, ReviewError
 from app.store import store
+
+# 这几类离线数据要按业务规则入库（幂等、留档、迟到更正），不能直接追加。
+REVIEW_MODULES = ("marker_batch", "marker_check", "marker_route_change")
 
 
 class OfflineSyncService(BaseModuleService):
@@ -21,31 +25,55 @@ class OfflineSyncService(BaseModuleService):
     NEGATIVE_ACTIONS = ["撤回记录"]
 
     def receive_offline_batch(self, batch_data: list[dict[str, Any]]) -> dict[str, Any]:
-        """接收离线批量数据：按模块分类暂存，逐条写入目标模块。"""
+        """接收离线批量数据：按模块分类暂存，逐条写入目标模块。
+
+        `items` 与入参 batch 一一对应（第 i 项就是第 i 条队列数据），
+        这样两台设备交错回传时，客户端仍能按队列项认领各自的回复。
+        """
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-        results = {"received": len(batch_data), "synced": 0, "failed": 0, "errors": []}
+        results: dict[str, Any] = {
+            "received": len(batch_data), "synced": 0, "failed": 0, "errors": [],
+            "items": [None] * len(batch_data),
+        }
+        review = MarkerReviewService()
 
         # 按模块分组，跳过无效项
-        by_module: dict[str, list[dict[str, Any]]] = {}
-        for item in batch_data:
+        positions: dict[str, list[int]] = {}
+        for index, item in enumerate(batch_data):
             module_name = item.get("_module", "")
             if not module_name:
                 results["failed"] += 1
-                results["errors"].append(f"缺少 _module 字段")
+                results["errors"].append("缺少 _module 字段")
+                results["items"][index] = {"ok": False, "index": index, "module": "",
+                                           "message": "缺少 _module 字段"}
                 continue
             if module_name not in store.module_names():
                 results["failed"] += 1
                 results["errors"].append(f"未知模块 {module_name}")
+                results["items"][index] = {"ok": False, "index": index, "module": module_name,
+                                           "message": f"未知模块 {module_name}"}
                 continue
-            by_module.setdefault(module_name, []).append(item)
+            if module_name in REVIEW_MODULES:
+                # 界桩核对数据逐条按业务规则处理：重复回执不重复入库。
+                outcome = review.handle_offline_item(item)
+                outcome["index"] = index
+                results["items"][index] = outcome
+                if outcome["ok"]:
+                    results["synced"] += 1
+                else:
+                    results["failed"] += 1
+                    results["errors"].append(outcome["message"])
+                continue
+            positions.setdefault(module_name, []).append(index)
 
         # 逐模块写入（每个模块一个独立事务）
         cross_links = []  # [(module_name, entry_id, route_id)]
-        for module_name, items in by_module.items():
+        for module_name, indexes in positions.items():
+            items = [batch_data[index] for index in indexes]
             try:
                 with store.edit(module_name):
                     rows = store.rows(module_name)
-                    for item in items:
+                    for position, item in zip(indexes, items):
                         values = {k: v for k, v in item.items() if not k.startswith("_")}
                         new_id = max((int(r.get("id", 0)) for r in rows), default=0) + 1
                         entry = {"id": new_id, "status": "草稿", "pending": True, "abnormal": False}
@@ -55,12 +83,22 @@ class OfflineSyncService(BaseModuleService):
                                 entry[field] = f"离线同步-{new_id}"
                         rows.append(entry)
                         results["synced"] += 1
+                        results["items"][position] = {
+                            "ok": True, "index": position, "module": module_name,
+                            "action": module_name, "id": new_id, "status": entry["status"],
+                            "message": f"{module_name} 已入库 {new_id}",
+                        }
                         route_id = item.get("_route_id")
                         if route_id:
                             cross_links.append((module_name, new_id, route_id))
             except Exception as e:
                 results["failed"] += len(items)
                 results["errors"].append(f"写入 {module_name} 失败：{str(e)}")
+                for position in indexes:
+                    results["items"][position] = {
+                        "ok": False, "index": position, "module": module_name,
+                        "message": f"写入 {module_name} 失败：{str(e)}",
+                    }
 
         # 跨模块关联（在事务外进行）
         for module_name, entry_id, route_id in cross_links:
